@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mode cuisine</title>
+<style>
+:root{--bg:#fff;--fg:#0c1b33;--soft:#e9eef8;--blue:#1740b5;--on:#fff;--sun:#ffc62b;--red:#b3261e;color-scheme:light}
+:root[data-theme=dark]{--bg:#081126;--fg:#f4f7ff;--soft:#17264a;--blue:#8fb0ff;--on:#081126;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:1.1rem/1.5 "Avenir Next",system-ui,sans-serif}
+main{max-width:44rem;margin:auto;padding:1rem 1rem 7rem}
+h1{font-size:clamp(2rem,8vw,3.2rem);line-height:1.05;margin:1rem 0}
+button,select,textarea{font:inherit;color:inherit}
+button,select{min-height:3.5rem;padding:.5rem 1.1rem;border:2px solid var(--blue);border-radius:.8rem;background:var(--bg);font-weight:700;cursor:pointer;touch-action:manipulation}
+button.main{background:var(--blue);color:var(--on)}
+button:disabled{opacity:.35;cursor:default}
+:focus-visible{outline:4px solid var(--sun);outline-offset:2px}
+.row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.row select{flex:1;min-width:0}
+.ing{display:flex;gap:1rem;align-items:center;min-height:3.5rem;border-bottom:2px solid var(--soft);cursor:pointer}
+.ing input{width:1.8rem;height:1.8rem;flex:none;accent-color:var(--blue)}
+.ing:has(:checked) span{text-decoration:line-through;opacity:.55}
+.big{font-size:2rem;min-width:3ch;text-align:center}
+.wide{width:100%;margin-top:1.5rem;min-height:4.5rem;font-size:1.3rem}
+textarea{width:100%;min-height:13rem;background:var(--soft);border:0;border-radius:.8rem;padding:1rem;font:.9rem/1.4 monospace}
+summary{min-height:3.5rem;cursor:pointer;font-weight:700;padding-top:1rem}
+#cook{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;padding:env(safe-area-inset-top) 1rem env(safe-area-inset-bottom);z-index:2}
+#cook[hidden],#tray:empty{display:none}
+.bar{height:.8rem;background:var(--soft);margin:0 -1rem}
+.bar i{display:block;height:100%;background:var(--sun);transition:width .3s}
+.top{display:flex;justify-content:space-between;align-items:center;padding:.6rem 0}
+.body{flex:1;overflow:auto;touch-action:pan-y}
+.step{font-size:clamp(1.8rem,5.5vw,3.6rem);line-height:1.3;font-weight:600;max-width:24em;margin:1rem auto}
+.badges{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:center;margin:1.5rem 0}
+.badges b{background:var(--soft);border-radius:2rem;padding:.5rem 1rem;font-size:1.3rem}
+.center{justify-content:center}
+.nav{display:grid;grid-template-columns:1fr 2fr;gap:.8rem;padding:.8rem 0}
+.nav button{min-height:5rem;font-size:1.4rem}
+#tray{position:fixed;left:.5rem;right:.5rem;bottom:calc(6.8rem + env(safe-area-inset-bottom));z-index:3;display:flex;gap:.5rem;overflow-x:auto}
+#tray button{flex:none;background:var(--fg);color:var(--bg);border:0;font-variant-numeric:tabular-nums}
+#tray button.done{background:var(--red);color:#fff;animation:blink 1s steps(2,start) infinite}
+@keyframes blink{50%{background:var(--sun);color:#000}}
+@media (prefers-reduced-motion:reduce){#tray button.done{animation:none}.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <div class="row">
+    <select id="pick" aria-label="Recette"></select>
+    <button id="theme">Thème</button>
+  </div>
+  <div id="view"></div>
+  <details>
+    <summary>Importer une recette (JSON)</summary>
+    <p>Collez une recette, ou chargez l’exemple puis modifiez-le. Une durée écrite dans une étape (« 10 min ») crée un minuteur.</p>
+    <textarea id="json" spellcheck="false" aria-label="JSON de la recette"></textarea>
+    <p class="row">
+      <button id="sample">Charger l’exemple</button>
+      <button id="import" class="main">Enregistrer la recette</button>
+      <button id="del">Supprimer la recette affichée</button>
+    </p>
+    <p id="msg" role="status"></p>
+  </details>
+</main>
+<div id="cook" hidden role="dialog" aria-modal="true" aria-label="Mode cuisine"></div>
+<div id="tray" aria-live="polite"></div>
+
+<script>
+const BASE = [
+ {titre:"Poulet à la crème et aux champignons",preparation:15,cuisson:25,portions:4,
+  ingredients:[{nom:"Blancs de poulet",q:600,u:"g"},{nom:"Champignons de Paris",q:400,u:"g"},{nom:"Échalotes",q:2,u:""},{nom:"Beurre",q:30,u:"g"},{nom:"Crème liquide",q:25,u:"cl"},{nom:"Moutarde",q:1,u:"c. à soupe"},{nom:"Sel",q:1,u:"c. à café"}],
+  etapes:[
+   {texte:"Coupez le poulet en morceaux, émincez les champignons et ciselez les échalotes. Lavez-vous les mains et nettoyez la planche après la viande crue.",ingredients:["Blancs de poulet","Champignons de Paris","Échalotes"]},
+   {texte:"Faites fondre le beurre et dorez le poulet 6 min à feu vif. Réservez.",ingredients:["Beurre","Blancs de poulet"]},
+   {texte:"Dans la même poêle, faites revenir les échalotes et les champignons 8 min.",ingredients:["Échalotes","Champignons de Paris"]},
+   {texte:"Ajoutez la crème, la moutarde, le sel et le poulet. Laissez mijoter 10 min à feu doux.",ingredients:["Crème liquide","Moutarde","Sel","Blancs de poulet"]},
+   {texte:"Vérifiez que le poulet est cuit à cœur (74 °C, plus de rose), puis servez.",ingredients:[]}]},
+ {titre:"Fondant au chocolat",preparation:15,cuisson:22,portions:6,
+  ingredients:[{nom:"Chocolat noir",q:200,u:"g"},{nom:"Beurre",q:150,u:"g"},{nom:"Sucre",q:120,u:"g"},{nom:"Œufs",q:4,u:""},{nom:"Farine",q:50,u:"g"}],
+  etapes:[
+   {texte:"Préchauffez le four à 180 °C et beurrez le moule.",ingredients:[]},
+   {texte:"Faites fondre le chocolat et le beurre au bain-marie, environ 5 min, en remuant.",ingredients:["Chocolat noir","Beurre"]},
+   {texte:"Hors du feu, ajoutez le sucre, puis les œufs un à un.",ingredients:["Sucre","Œufs"]},
+   {texte:"Incorporez la farine sans trop travailler la pâte, puis versez dans le moule.",ingredients:["Farine"]},
+   {texte:"Enfournez 22 min. Le centre doit rester légèrement tremblant.",ingredients:[]},
+   {texte:"Laissez tiédir 15 min avant de démouler.",ingredients:[]}]}
+];
+
+const $ = s => document.querySelector(s);
+// Tout texte importé est échappé avant insertion dans le DOM
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true } catch { return false } };
+
+let custom = load("mode-cuisine:recettes", []);
+if (!Array.isArray(custom)) custom = [];
+let cur = 0, step = 0, portions, checked = new Set();
+const all = () => [...BASE, ...custom];
+const R = () => all()[cur];
+
+function validate(r) {
+  const fail = m => { throw new Error(m) };
+  const num = v => Number.isFinite(v) && v >= 0;
+  if (!r || typeof r.titre !== "string" || !r.titre.trim()) fail("« titre » manquant.");
+  if (!num(r.portions) || r.portions < 1) fail("« portions » doit être un nombre d’au moins 1.");
+  if (!num(r.preparation) || !num(r.cuisson)) fail("« preparation » et « cuisson » doivent être des minutes.");
+  if (!Array.isArray(r.ingredients) || !r.ingredients.length || r.ingredients.some(i => !i || typeof i.nom !== "string" || !num(i.q)))
+    fail("Chaque ingrédient demande « nom » et « q » (nombre).");
+  if (!Array.isArray(r.etapes) || !r.etapes.length) fail("Ajoutez au moins une étape.");
+  r.etapes.forEach((e, n) => {
+    if (!e || typeof e.texte !== "string") fail(`Étape ${n+1} : « texte » manquant.`);
+    if (e.ingredients && !Array.isArray(e.ingredients)) fail(`Étape ${n+1} : « ingredients » doit être une liste.`);
+    (e.ingredients || []).forEach(x => r.ingredients.some(i => i.nom === x) || fail(`Étape ${n+1} : ingrédient inconnu « ${x} ».`));
+  });
+  return r;
+}
+custom = custom.filter(r => { try { return validate(r) } catch { return false } });
+
+function qty(i) {
+  const v = i.q * portions / R().portions;
+  return `${v.toLocaleString("fr-FR", {maximumFractionDigits: v >= 10 ? 0 : 2})} ${esc(i.u || "")}`;
+}
+
+function select(n) {
+  cur = n; step = 0; portions = R().portions; checked = new Set();
+  $("#pick").innerHTML = all().map((r, i) => `<option value="${i}">${esc(r.titre)}</option>`).join("");
+  $("#pick").value = n;
+  $("#del").disabled = cur < BASE.length;
+  overview();
+}
+
+function overview() {
+  const r = R();
+  $("#view").innerHTML = `<h1>${esc(r.titre)}</h1>
+  <p>Préparation : <b>${r.preparation} min</b><br>Cuisson : <b>${r.cuisson} min</b></p>
+  <div class="row"><button data-p="-1" aria-label="Moins de portions">−</button>
+  <b class="big">${portions}</b><button data-p="1" aria-label="Plus de portions">+</button><span>portions</span></div>
+  ${portions !== r.portions ? "<p>Les quantités sont ajustées. Les temps de cuisson peuvent aussi varier.</p>" : ""}
+  <h2>Mise en place</h2>
+  ${r.ingredients.map((i, n) => `<label class="ing"><input type="checkbox" data-c="${n}" ${checked.has(n) ? "checked" : ""}><span><b>${qty(i)}</b> ${esc(i.nom)}</span></label>`).join("")}
+  <button class="main wide" data-start>${step ? "Reprendre à l’étape " + (step+1) : "Commencer à cuisiner"}</button>`;
+}
+
+/* ---------- Mode cuisine ---------- */
+// Détecte « 6 min », « 1 heure », « 30 secondes » et renvoie des secondes
+const durations = t => [...t.matchAll(/(\d+(?:[.,]\d+)?)\s*(heures?|h|minutes?|min|secondes?|sec|s)(?![a-zà-ÿ])/gi)]
+  .map(m => Math.round(parseFloat(m[1].replace(",", ".")) * ({h:3600, m:60, s:1})[m[2][0].toLowerCase()]));
+const fmt = s => `${Math.floor(s/60)}:${String(s % 60).padStart(2, "0")}`;
+
+function cook() {
+  const r = R(), e = r.etapes[step], last = step === r.etapes.length - 1;
+  $("#cook").innerHTML = `<div class="bar" role="progressbar" aria-valuemin="1" aria-valuemax="${r.etapes.length}" aria-valuenow="${step+1}"><i style="width:${(step+1)/r.etapes.length*100}%"></i></div>
+  <div class="top"><b>Étape ${step+1} sur ${r.etapes.length}</b><button data-quit>Quitter</button></div>
+  <div class="body"><p class="step">${esc(e.texte)}</p>
+  <div class="badges">${(e.ingredients || []).map(n => { const i = r.ingredients.find(x => x.nom === n); return `<b>${qty(i)} ${esc(n)}</b>` }).join("")}</div>
+  <div class="row center">${durations(e.texte).map(s => `<button data-t="${s}">Lancer ${fmt(s)}</button>`).join("")}</div></div>
+  <div class="nav"><button data-go="-1" ${step ? "" : "disabled"}>Précédent</button>
+  <button class="main" ${last ? "data-end" : 'data-go="1"'}>${last ? "Terminer" : "Suivant"}</button></div>`;
+}
+function go(d) {
+  const n = step + d;
+  if (n >= 0 && n < R().etapes.length) { step = n; cook() }
+}
+
+// Wake Lock : silencieux si refusé ou non pris en charge
+let lock = null;
+async function wake() {
+  try {
+    if (!$("#cook").hidden && (!lock || lock.released)) lock = await navigator.wakeLock.request("screen");
+    if ($("#cook").hidden) lock?.release();
+  } catch {}
+}
+function open(on) {
+  $("#cook").hidden = !on;
+  $("main").inert = on;
+  document.body.style.overflow = on ? "hidden" : "";
+  if (on) cook(); else overview();
+  wake();
+}
+// Le verrou est perdu quand l'onglet passe en arrière-plan : on le redemande
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wake());
+
+/* ---------- Minuteurs (basés sur l'heure de fin, donc sans dérive) ---------- */
+let timers = [], audio;
+function startTimer(sec) {
+  // L'audio doit être débloqué par un geste de l'utilisateur
+  try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume() } catch {}
+  const name = `Étape ${step+1}, ${R().titre}`;
+  if (!timers.some(t => t.name === name && t.sec === sec)) timers.push({name, sec, end: Date.now() + sec*1000});
+  tick();
+}
+function beep() {
+  if (!audio) return;
+  [0, .25, .5].forEach(d => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + d;
+    o.frequency.value = 880; g.gain.setValueAtTime(.4, t); g.gain.exponentialRampToValueAtTime(.001, t + .2);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + .2);
+  });
+}
+function draw() {
+  // Les boutons sont conservés d'un tic à l'autre pour ne pas perdre un appui
+  const tray = $("#tray");
+  while (tray.children.length > timers.length) tray.lastChild.remove();
+  while (tray.children.length < timers.length) tray.append(document.createElement("button"));
+  timers.forEach((t, i) => {
+    const left = Math.max(0, Math.ceil((t.end - Date.now()) / 1000)), b = tray.children[i];
+    b.dataset.stop = i;
+    b.className = left ? "" : "done";
+    b.textContent = `${fmt(left)} ${t.name.split(",")[0]} : ${left ? "annuler" : "arrêter"}`;
+    b.title = t.name;
+  });
+}
+function tick() { draw() }
+setInterval(() => { draw(); if (timers.some(t => t.end <= Date.now())) beep() }, 1000);
+
+/* ---------- Événements ---------- */
+document.addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  const d = b.dataset;
+  if (d.p) { portions = Math.min(50, Math.max(1, portions + +d.p)); overview() }
+  if ("start" in d) open(true);
+  if ("quit" in d) open(false);
+  if ("end" in d) { step = 0; open(false) }
+  if (d.go) go(+d.go);
+  if (d.t) startTimer(+d.t);
+  if (d.stop) { timers.splice(+d.stop, 1); draw() }
+});
+document.addEventListener("change", ev => {
+  const c = ev.target.dataset.c;
+  if (c !== undefined) ev.target.checked ? checked.add(+c) : checked.delete(+c);
+});
+document.addEventListener("keydown", ev => {
+  if ($("#cook").hidden) return;
+  if (ev.key === "ArrowLeft") go(-1);
+  if (ev.key === "ArrowRight") go(1);
+  if (ev.key === "Escape") open(false);
+});
+// Swipe horizontal (les gestes surtout verticaux font défiler le texte)
+let touch;
+$("#cook").addEventListener("touchstart", e => touch = e.touches.length === 1 ? e.touches[0] : null, {passive:true});
+$("#cook").addEventListener("touchend", e => {
+  if (!touch) return;
+  const dx = e.changedTouches[0].clientX - touch.clientX, dy = e.changedTouches[0].clientY - touch.clientY;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(dx < 0 ? 1 : -1);
+});
+
+$("#pick").onchange = e => select(+e.target.value);
+$("#sample").onclick = () => $("#json").value = JSON.stringify(BASE[1], null, 2);
+$("#import").onclick = () => {
+  try {
+    const r = validate(JSON.parse($("#json").value));
+    custom.push(r);
+    const ok = save("mode-cuisine:recettes", custom);
+    select(all().length - 1);
+    $("#msg").textContent = ok ? "Recette enregistrée." : "Recette ajoutée, mais le navigateur refuse de la sauvegarder.";
+  } catch (e) { $("#msg").textContent = "Import impossible. " + e.message }
+};
+// Suppression en deux appuis, sans boîte de dialogue
+let armed;
+$("#del").onclick = () => {
+  if (armed !== cur) { armed = cur; $("#msg").textContent = "Appuyez encore une fois pour supprimer."; return }
+  custom.splice(cur - BASE.length, 1); save("mode-cuisine:recettes", custom); armed = null; select(0);
+  $("#msg").textContent = "Recette supprimée.";
+};
+
+const setTheme = t => document.documentElement.dataset.theme = t;
+setTheme(load("mode-cuisine:theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+$("#theme").onclick = () => {
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  setTheme(t); save("mode-cuisine:theme", t);
+};
+select(0);
+</script>
+</body>
+</html>
