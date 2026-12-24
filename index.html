@@ -23,6 +23,7 @@ button:disabled{opacity:.35;cursor:default}
 .ing:has(:checked) span{text-decoration:line-through;opacity:.55}
 .big{font-size:2rem;min-width:3ch;text-align:center}
 .wide{width:100%;margin-top:1.5rem;min-height:4.5rem;font-size:1.3rem}
+input[type=password]{width:100%;min-height:3.5rem;font:inherit;color:inherit;background:var(--soft);border:0;border-radius:.8rem;padding:0 1rem}
 textarea{width:100%;min-height:13rem;background:var(--soft);border:0;border-radius:.8rem;padding:1rem;font:.9rem/1.4 monospace}
 summary{min-height:3.5rem;cursor:pointer;font-weight:700;padding-top:1rem}
 #cook{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;padding:env(safe-area-inset-top) 1rem env(safe-area-inset-bottom);z-index:2}
@@ -51,6 +52,16 @@ summary{min-height:3.5rem;cursor:pointer;font-weight:700;padding-top:1rem}
     <button id="theme">Thème</button>
   </div>
   <div id="view"></div>
+  <details>
+    <summary>Synchroniser mes appareils</summary>
+    <p>Collez un jeton GitHub limité aux gists. Il reste dans ce navigateur. Utilisez le même sur chaque appareil.</p>
+    <div class="row">
+      <input id="token" type="password" autocomplete="off" placeholder="Jeton GitHub" aria-label="Jeton GitHub">
+      <button id="connect" class="main">Synchroniser</button>
+      <button id="logout">Déconnecter cet appareil</button>
+    </div>
+    <p id="syncmsg" role="status"></p>
+  </details>
   <details>
     <summary>Importer une recette (JSON)</summary>
     <p>Collez une recette, ou chargez l’exemple puis modifiez-le. Une durée écrite dans une étape (« 10 min ») crée un minuteur.</p>
@@ -96,6 +107,11 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); retur
 let custom = load("mode-cuisine:recettes", []);
 if (!Array.isArray(custom)) custom = [];
 let cur = 0, step = 0, portions, checked = new Set();
+// Chaque recette a un identifiant ; les suppressions sont mémorisées pour se propager
+const hash = t => [...t].reduce((h, c) => (h * 33 ^ c.codePointAt(0)) >>> 0, 5381).toString(36);
+custom.forEach(r => r && (r.id ||= "old-" + hash(JSON.stringify(r))));
+let deleted = new Set(load("mode-cuisine:supprimees", []));
+const persist = () => save("mode-cuisine:recettes", custom) && save("mode-cuisine:supprimees", [...deleted]);
 const all = () => [...BASE, ...custom];
 const R = () => all()[cur];
 
@@ -124,10 +140,13 @@ function qty(i) {
 
 function select(n) {
   cur = n; step = 0; portions = R().portions; checked = new Set();
-  $("#pick").innerHTML = all().map((r, i) => `<option value="${i}">${esc(r.titre)}</option>`).join("");
-  $("#pick").value = n;
-  $("#del").disabled = cur < BASE.length;
+  fill();
   overview();
+}
+function fill() {
+  $("#pick").innerHTML = all().map((r, i) => `<option value="${i}">${esc(r.titre)}</option>`).join("");
+  $("#pick").value = cur;
+  $("#del").disabled = cur < BASE.length;
 }
 
 function overview() {
@@ -175,11 +194,11 @@ function open(on) {
   $("#cook").hidden = !on;
   $("main").inert = on;
   document.body.style.overflow = on ? "hidden" : "";
-  if (on) cook(); else overview();
+  if (on) cook(); else { overview(); syncNow() }
   wake();
 }
 // Le verrou est perdu quand l'onglet passe en arrière-plan : on le redemande
-document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wake());
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && (wake(), syncNow()));
 
 /* ---------- Minuteurs (basés sur l'heure de fin, donc sans dérive) ---------- */
 let timers = [], audio;
@@ -251,17 +270,20 @@ $("#sample").onclick = () => $("#json").value = JSON.stringify(BASE[1], null, 2)
 $("#import").onclick = () => {
   try {
     const r = validate(JSON.parse($("#json").value));
+    r.id = Date.now().toString(36) + Math.random().toString(36).slice(2);
     custom.push(r);
-    const ok = save("mode-cuisine:recettes", custom);
+    const ok = persist();
     select(all().length - 1);
     $("#msg").textContent = ok ? "Recette enregistrée." : "Recette ajoutée, mais le navigateur refuse de la sauvegarder.";
+    syncNow();
   } catch (e) { $("#msg").textContent = "Import impossible. " + e.message }
 };
 // Suppression en deux appuis, sans boîte de dialogue
 let armed;
 $("#del").onclick = () => {
   if (armed !== cur) { armed = cur; $("#msg").textContent = "Appuyez encore une fois pour supprimer."; return }
-  custom.splice(cur - BASE.length, 1); save("mode-cuisine:recettes", custom); armed = null; select(0);
+  deleted.add(R().id);
+  custom.splice(cur - BASE.length, 1); persist(); armed = null; select(0); syncNow();
   $("#msg").textContent = "Recette supprimée.";
 };
 
@@ -272,6 +294,73 @@ $("#theme").onclick = () => {
   setTheme(t); save("mode-cuisine:theme", t);
 };
 select(0);
+
+/* ---------- Synchronisation via un gist secret ---------- */
+const FILE = "mode-cuisine.json";
+let sync = load("mode-cuisine:sync", null), queue = Promise.resolve();
+const say = t => $("#syncmsg").textContent = t;
+
+async function api(path, method = "GET", body) {
+  const res = await fetch("https://api.github.com" + path, {method, cache: "no-store",
+    headers: {Authorization: "Bearer " + sync.token, Accept: "application/vnd.github+json"},
+    body: body && JSON.stringify(body)});
+  if (!res.ok) throw Object.assign(new Error(res.status === 401 ? "Jeton refusé ou expiré." : `GitHub répond ${res.status}.`), {status: res.status});
+  return res.json();
+}
+async function findGist() {
+  for (let page = 1;; page++) {
+    const list = await api(`/gists?per_page=100&page=${page}`);
+    const found = list.find(g => g.files[FILE]);
+    if (found) return found.id;
+    if (list.length < 100) return null;
+  }
+}
+// Lire, fusionner, puis écrire seulement si le contenu a changé
+async function run() {
+  if (!sync) return;
+  sync.gist ||= await findGist();
+  let text = "";
+  if (sync.gist) {
+    const f = (await api("/gists/" + sync.gist)).files[FILE];
+    if (f) text = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
+  }
+  // Un contenu illisible interrompt tout : on n'écrase jamais ce qu'on ne comprend pas
+  const remote = text ? JSON.parse(text) : {recettes: [], supprimees: []};
+  remote.recettes.forEach(validate);
+  if (!$("#cook").hidden) return; // on ne change pas la liste en pleine cuisson
+  const openId = R().id;
+  deleted = new Set([...deleted, ...remote.supprimees]);
+  custom = [...new Map([...remote.recettes, ...custom].map(r => [r.id, r])).values()].filter(r => !deleted.has(r.id));
+  persist();
+  const i = openId ? all().findIndex(r => r.id === openId) : cur;
+  armed = null;
+  if (i < 0) select(0); else { cur = i; fill() }
+  const content = JSON.stringify({recettes: custom, supprimees: [...deleted]});
+  const files = {[FILE]: {content}};
+  if (!sync.gist) sync.gist = (await api("/gists", "POST", {description: "Mode cuisine : recettes", public: false, files})).id;
+  else if (content !== text) await api("/gists/" + sync.gist, "PATCH", {files});
+  save("mode-cuisine:sync", sync);
+  say("Synchronisé à " + new Date().toLocaleTimeString("fr-FR") + ".");
+}
+// Les synchronisations passent l'une après l'autre
+function syncNow() {
+  queue = queue.then(run).catch(e => {
+    if (e.status === 404 && sync) sync.gist = null;
+    say("Synchronisation impossible. " + e.message);
+  });
+}
+$("#connect").onclick = () => {
+  const token = $("#token").value.trim() || sync?.token;
+  if (!token) return say("Collez d’abord un jeton.");
+  sync = {token, gist: sync?.token === token ? sync.gist : null};
+  save("mode-cuisine:sync", sync);
+  $("#token").value = "";
+  say("Synchronisation…");
+  syncNow();
+};
+$("#logout").onclick = () => { sync = null; save("mode-cuisine:sync", null); say("Appareil déconnecté. Les recettes restent ici.") };
+addEventListener("online", syncNow);
+syncNow();
 </script>
 </body>
 </html>
